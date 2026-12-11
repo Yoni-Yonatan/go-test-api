@@ -1,0 +1,98 @@
+services:
+  payment-db:
+    image: postgres:18-alpine
+    container_name: payment-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-payments}
+      TZ: UTC
+    ports:
+      # Bind only to loopback on the developer host so PostgreSQL is never exposed on LAN.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # PostgreSQL 18+ stores versioned PGDATA under /var/lib/postgresql/<major>/docker
+      - payment_db_data:/var/lib/postgresql
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-payments}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  payment-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: payment-service
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 25s
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    depends_on:
+      payment-db:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      HTTP_ADDR: ":8080"
+      DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@payment-db:5432/${POSTGRES_DB:-payments}?sslmode=disable
+      DB_MAX_CONNS: ${DB_MAX_CONNS:-25}
+      DB_MIN_CONNS: ${DB_MIN_CONNS:-4}
+      DB_ACQUIRE_TIMEOUT: ${DB_ACQUIRE_TIMEOUT:-3s}
+      DB_QUERY_TIMEOUT: ${DB_QUERY_TIMEOUT:-5s}
+      DB_STATEMENT_TIMEOUT: ${DB_STATEMENT_TIMEOUT:-10s}
+      DB_LOCK_TIMEOUT: ${DB_LOCK_TIMEOUT:-3s}
+      WEBHOOK_ENCRYPTION_KEY: ${WEBHOOK_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}
+      PAYMENT_PROCESSOR_MODE: ${PAYMENT_PROCESSOR_MODE:-mock}
+      PAYMENT_WORKER_COUNT: ${PAYMENT_WORKER_COUNT:-4}
+      PAYMENT_PROCESSOR_TIMEOUT: ${PAYMENT_PROCESSOR_TIMEOUT:-12s}
+      PAYMENT_JOB_LEASE: ${PAYMENT_JOB_LEASE:-30s}
+      PAYMENT_MOCK_MIN_DURATION: ${PAYMENT_MOCK_MIN_DURATION:-4100ms}
+      PAYMENT_MOCK_MAX_DURATION: ${PAYMENT_MOCK_MAX_DURATION:-4800ms}
+      WEBHOOK_WORKER_COUNT: ${WEBHOOK_WORKER_COUNT:-4}
+      WEBHOOK_HTTP_TIMEOUT: ${WEBHOOK_HTTP_TIMEOUT:-5s}
+      WEBHOOK_MAX_ATTEMPTS: ${WEBHOOK_MAX_ATTEMPTS:-5}
+      WEBHOOK_ALLOW_INSECURE_HTTP: ${WEBHOOK_ALLOW_INSECURE_HTTP:-false}
+      WEBHOOK_ALLOW_PRIVATE_IPS: ${WEBHOOK_ALLOW_PRIVATE_IPS:-false}
+      RATE_LIMIT_UNAUTH_RPS: ${RATE_LIMIT_UNAUTH_RPS:-20}
+      RATE_LIMIT_UNAUTH_BURST: ${RATE_LIMIT_UNAUTH_BURST:-40}
+      RATE_LIMIT_CLIENT_RPS: ${RATE_LIMIT_CLIENT_RPS:-50}
+      RATE_LIMIT_CLIENT_BURST: ${RATE_LIMIT_CLIENT_BURST:-100}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+      SHUTDOWN_TIMEOUT: ${SHUTDOWN_TIMEOUT:-15s}
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-8080}:8080"
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "5"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/ready || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  payment_db_data:
