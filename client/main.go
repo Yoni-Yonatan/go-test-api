@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 
@@ -30,7 +31,11 @@ func main() {
 	case "webhook":
 		handlers.RunWebhookListener(client, args)
 	case "merchant":
-		handlers.RunMerchantServer(client, args)
+		// Parse port flag for merchant command
+		merchantCmd := flag.NewFlagSet("merchant", flag.ExitOnError)
+		port := merchantCmd.String("port", "8081", "Port for merchant server")
+		merchantCmd.Parse(args)
+		handlers.RunMerchantServer(client, []string{*port})
 	default:
 		fmt.Fprintf(os.Stderr, "Unknown command: %s\n", command)
 		printUsage()
@@ -46,5 +51,5 @@ func printUsage() {
 	fmt.Println("  client create-with-merchant <amount> <currency> <ref> <callback_url>  - Start merchant + create payment")
 	fmt.Println("  client get <payment_id>                    - Get payment status")
 	fmt.Println("  client webhook <port>                      - Start webhook listener")
-	fmt.Println("  client merchant                            - Start merchant server on port 8081")
+	fmt.Println("  client merchant --port <port>              - Start merchant server on specified port")
 }

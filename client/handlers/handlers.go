@@ -72,7 +72,11 @@ func RunWebhookListener(client *services.Client, args []string) {
 }
 
 func RunMerchantServer(client *services.Client, args []string) {
-	client.StartMerchantServer()
+	port := "8081"
+	if len(args) > 0 {
+		port = args[0]
+	}
+	client.StartMerchantServerOnPort(port)
 }
 
 func RunCreatePaymentWithMerchant(client *services.Client, args []string) {

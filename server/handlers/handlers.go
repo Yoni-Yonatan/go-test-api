@@ -72,18 +72,43 @@ func (h *PaymentHandler) CreatePayment(w http.ResponseWriter, r *http.Request) {
 
 	h.store.Create(payment)
 
-	// Process async
-	go h.processPaymentAsync(payment)
+	// Process synchronously - wait for completion and webhook
+	h.processPaymentSync(payment)
 
+	// Return final status
 	resp := models.PaymentResponse{
 		PaymentID: paymentID,
 		RequestID: requestID,
-		Status:    models.StatusPending,
-		Message:   "Payment accepted and queued for background processing.",
+		Status:    payment.Status,
+		Message:   "Payment processed: " + payment.Status,
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusAccepted)
+	if payment.Status == models.StatusSucceeded {
+		w.WriteHeader(http.StatusOK)
+	} else {
+		w.WriteHeader(http.StatusAccepted)
+	}
 	json.NewEncoder(w).Encode(resp)
+}
+
+func (h *PaymentHandler) processPaymentSync(payment *models.Payment) {
+	// Simulate processing time
+	time.Sleep(4500 * time.Millisecond)
+
+	status := models.StatusSucceeded
+	ref := strings.ToUpper(payment.ClientReference)
+	if strings.HasPrefix(ref, "FAIL-") {
+		status = models.StatusFailed
+	} else if strings.HasPrefix(ref, "AMBIGUOUS-") || strings.HasPrefix(ref, "TIMEOUT-") {
+		status = models.StatusUnknown
+	}
+
+	h.store.UpdateStatus(payment.ID, status)
+	payment.Status = status
+
+	if status == models.StatusSucceeded || status == models.StatusFailed {
+		h.webhook.Send(payment, status)
+	}
 }
 
 func (h *PaymentHandler) GetPayment(w http.ResponseWriter, r *http.Request) {
@@ -96,22 +121,4 @@ func (h *PaymentHandler) GetPayment(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(payment)
-}
-
-func (h *PaymentHandler) processPaymentAsync(payment *models.Payment) {
-	time.Sleep(4500 * time.Millisecond)
-
-	status := models.StatusSucceeded
-	ref := strings.ToUpper(payment.ClientReference)
-	if strings.HasPrefix(ref, "FAIL-") {
-		status = models.StatusFailed
-	} else if strings.HasPrefix(ref, "AMBIGUOUS-") || strings.HasPrefix(ref, "TIMEOUT-") {
-		status = models.StatusUnknown
-	}
-
-	h.store.UpdateStatus(payment.ID, status)
-
-	if status == models.StatusSucceeded || status == models.StatusFailed {
-		h.webhook.Send(payment, status)
-	}
 }

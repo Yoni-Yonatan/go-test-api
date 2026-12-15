@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"client/models"
+	"client/routes"
 	"handler"
 )
 
@@ -102,33 +103,38 @@ func (c *Client) GetPayment(paymentID string) (*models.Payment, error) {
 }
 
 func (c *Client) StartWebhookListener(port string) {
-	http.HandleFunc("/webhook", c.webhookHandler)
+	http.HandleFunc("/webhook", c.WebhookHandler)
 	addr := ":" + port
 	fmt.Printf("Starting webhook listener on %s/webhook\n", addr)
 	log.Fatal(http.ListenAndServe(addr, nil))
 }
 
 func (c *Client) StartMerchantServer() {
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "merchant"})
+	mux := routes.NewMerchantRouter(func(w http.ResponseWriter, r *http.Request) {
+		c.WebhookHandler(w, r)
 	})
-	http.HandleFunc("/webhook", c.webhookHandler)
 	addr := ":8081"
 	fmt.Printf("Starting merchant server on %s\n", addr)
-	log.Fatal(http.ListenAndServe(addr, nil))
+	log.Fatal(http.ListenAndServe(addr, mux))
+}
+
+func (c *Client) StartMerchantServerOnPort(port string) {
+	mux := routes.NewMerchantRouter(func(w http.ResponseWriter, r *http.Request) {
+		c.WebhookHandler(w, r)
+	})
+	addr := ":" + port
+	fmt.Printf("Starting merchant server on %s\n", addr)
+	log.Fatal(http.ListenAndServe(addr, mux))
 }
 
 func (c *Client) StartMerchantServerBackground() {
-	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"status": "ok", "service": "merchant"})
+	mux := routes.NewMerchantRouter(func(w http.ResponseWriter, r *http.Request) {
+		c.WebhookHandler(w, r)
 	})
-	http.HandleFunc("/webhook", c.webhookHandler)
 	addr := ":8081"
 	fmt.Printf("Starting merchant server on %s (background)\n", addr)
 	go func() {
-		if err := http.ListenAndServe(addr, nil); err != nil {
+		if err := http.ListenAndServe(addr, mux); err != nil {
 			log.Printf("Merchant server error: %v", err)
 		}
 	}()
@@ -136,7 +142,7 @@ func (c *Client) StartMerchantServerBackground() {
 	time.Sleep(100 * time.Millisecond)
 }
 
-func (c *Client) webhookHandler(w http.ResponseWriter, r *http.Request) {
+func (c *Client) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -153,7 +159,7 @@ func (c *Client) webhookHandler(w http.ResponseWriter, r *http.Request) {
 	signature := r.Header.Get("X-Chapa-Signature")
 
 	signedValue := timestamp + "." + string(body)
-	mac := hmac.New(sha256.New, []byte(WebhookSecret))
+	mac := hmac.New(sha256.New, []byte(os.Getenv("CHAPA_WEBHOOK_SECRET")))
 	mac.Write([]byte(signedValue))
 	expectedSig := "v1=" + hex.EncodeToString(mac.Sum(nil))
 

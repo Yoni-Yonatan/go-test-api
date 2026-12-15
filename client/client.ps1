@@ -37,11 +37,13 @@ function Show-Usage {
 }
 
 function Start-MerchantBackground {
+    param([int]$Port = 8081)
+    
     # Start a simple HTTP listener in background for webhooks
     $listener = New-Object System.Net.HttpListener
-    $listener.Prefixes.Add("http://localhost:8081/")
+    $listener.Prefixes.Add("http://localhost:$Port/")
     $listener.Start()
-    Write-Host "Merchant server started on http://localhost:8081"
+    Write-Host "Merchant server started on http://localhost:$Port"
     
     # Register cleanup
     $global:merchantListener = $listener
@@ -107,7 +109,7 @@ function Start-MerchantBackground {
     
     $global:merchantJob = $job
     Start-Sleep -Milliseconds 500
-    Write-Host "Merchant server ready on http://localhost:8081"
+    Write-Host "Merchant server ready on http://localhost:$Port"
 }
 
 switch ($Command) {
@@ -151,8 +153,18 @@ switch ($Command) {
             Show-Usage
         }
         
-        # Start merchant server in background
-        Start-MerchantBackground
+        # Extract port from callback URL
+        $callbackUrl = $Arg4
+        $uri = [System.Uri]$callbackUrl
+        $merchantPort = $uri.Port
+        
+        # Start Go merchant server in background using go run
+        Write-Host "Starting Go merchant server on port $merchantPort..."
+        $clientDir = "C:\Users\yoniy\Desktop\go simple webhook\client"
+        $merchantProcess = Start-Process -FilePath "go" -ArgumentList "run", ".", "merchant", "--port", $merchantPort.ToString() -WorkingDirectory $clientDir -WindowStyle Hidden -PassThru
+        $global:merchantProcess = $merchantProcess
+        Write-Host "Go merchant server started on port $merchantPort (PID: $($merchantProcess.Id))"
+        Start-Sleep -Seconds 3
         
         # Create payment
         $body = @{
