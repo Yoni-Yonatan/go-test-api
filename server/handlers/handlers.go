@@ -72,22 +72,18 @@ func (h *PaymentHandler) CreatePayment(w http.ResponseWriter, r *http.Request) {
 
 	h.store.Create(payment)
 
-	// Process synchronously - wait for completion and webhook
-	h.processPaymentSync(payment)
+	// Process asynchronously - return pending immediately, webhook delivers final status
+	go h.processPaymentSync(payment)
 
-	// Return final status
+	// Return pending status right away
 	resp := models.PaymentResponse{
 		PaymentID: paymentID,
 		RequestID: requestID,
-		Status:    payment.Status,
-		Message:   "Payment processed: " + payment.Status,
+		Status:    models.StatusPending,
+		Message:   "Payment accepted for processing",
 	}
 	w.Header().Set("Content-Type", "application/json")
-	if payment.Status == models.StatusSucceeded {
-		w.WriteHeader(http.StatusOK)
-	} else {
-		w.WriteHeader(http.StatusAccepted)
-	}
+	w.WriteHeader(http.StatusAccepted)
 	json.NewEncoder(w).Encode(resp)
 }
 

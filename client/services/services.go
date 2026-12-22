@@ -20,9 +20,10 @@ import (
 )
 
 const (
-	ServerURL     = "http://localhost:8080"
-	WebhookSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	ServerURL = "http://localhost:8080"
 )
+
+var WebhookSecret = os.Getenv("WEBHOOK_SECRET")
 
 type Client struct {
 	httpClient *http.Client
@@ -33,6 +34,9 @@ func NewClient() *Client {
 	apiToken := os.Getenv("CHAPA_API_TOKEN")
 	if apiToken == "" {
 		apiToken = "chapa_test_token_12345" // Default for testing
+	}
+	if os.Getenv("WEBHOOK_SECRET") == "" {
+		fmt.Println("WARNING: WEBHOOK_SECRET is not set - incoming webhook signatures will not validate")
 	}
 	return &Client{
 		httpClient: &http.Client{Timeout: 10 * time.Second},
@@ -159,7 +163,7 @@ func (c *Client) WebhookHandler(w http.ResponseWriter, r *http.Request) {
 	signature := r.Header.Get("X-Chapa-Signature")
 
 	signedValue := timestamp + "." + string(body)
-	mac := hmac.New(sha256.New, []byte(os.Getenv("CHAPA_WEBHOOK_SECRET")))
+	mac := hmac.New(sha256.New, []byte(WebhookSecret))
 	mac.Write([]byte(signedValue))
 	expectedSig := "v1=" + hex.EncodeToString(mac.Sum(nil))
 

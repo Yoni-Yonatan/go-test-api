@@ -9,6 +9,41 @@ A Go-based payment processing system with webhook delivery, consisting of two in
 
 All code is written in Go. No external dependencies beyond standard library.
 
+## Machine Constraints (READ FIRST)
+
+This machine has **Smart App Control** enabled
+(`HKLM\SYSTEM\CurrentControlSet\Control\CI\Policy\VerifiedAndReputablePolicyState = 1`).
+It blocks any executable whose hash it has not already approved:
+
+```
+Program 'server.exe' failed to run:
+An Application Control policy has blocked this file
+```
+
+Consequences that shape everything below:
+
+1. **A freshly built `server.exe` will not run.** `go build` therefore does not
+   produce a usable server on this machine. The only executable that runs is the
+   one already approved on disk (`server.exe`, md5 `a2a2434ddc0d53ab66087e80fc85b6dd`);
+   byte-identical copies of it run too, because the hash is the same.
+   **Do not overwrite `server.exe` with a new build** unless Smart App Control is
+   first disabled (admin required, and Microsoft states it cannot be re-enabled
+   without resetting Windows). Keep `server.exe~` as the rollback copy.
+2. This is why `client/client.ps1` is a pure-PowerShell client: it never executes
+   a Go binary. Run the client through `client.ps1`, not through `client.exe`.
+3. `server.exe` is a **GUI-subsystem** binary (`-H windowsgui`). Windows attaches
+   no console to such a process, so its `slog` output used to be discarded
+   silently - the reason "there were no logs" in PowerShell. The server is now
+   started with its stdout/stderr **redirected into `server/server.log`**, and
+   `run_server.bat` streams that file into the terminal.
+
+`server/console.go` and the logging changes in `server/main.go` are the
+proper fix (attach to the launching console + always log to `server.log`). They
+are committed in the source but **cannot be compiled and deployed while Smart
+App Control is on**. If the policy is ever disabled, run
+`go build -ldflags="-s -w -H windowsgui" -o server.exe .` and the server will
+print its logs straight into the terminal.
+
 ## Architecture
 
 ```
@@ -32,7 +67,13 @@ All code is written in Go. No external dependencies beyond standard library.
 go simple webhook/
 ├── server/                    # Chapa API (port 8080)
 │   ├── main.go               # Entry point, server setup
+│   ├── console.go            # Attaches to parent console (Windows, GUI build)
 │   ├── go.mod
+│   ├── run_server.bat        # Start server + stream server.log into the window
+│   ├── stop_server.bat       # Stop server processes launched from this folder
+│   ├── server.exe            # Trusted, already-approved binary (see Constraints)
+│   ├── server.exe~           # Byte-identical rollback copy of server.exe
+│   ├── server.log            # Runtime log (gitignored) - written by redirection
 │   ├── models/               # Data models (Payment, Merchant, WebhookPayload)
 │   ├── store/                # In-memory storage (thread-safe)
 │   ├── handlers/             # HTTP handlers (CreatePayment, GetPayment)
@@ -123,10 +164,24 @@ CHAPA_API_TOKEN=chapa_test_token_12345
 ## Running the System
 
 ### Terminal 1: Server
+
 ```powershell
-cd C:\temp\server21
-.\server.exe
+cd "C:\Users\yoniy\Desktop\go simple webhook\server"
+.\run_server.bat
 ```
+
+`run_server.bat` stops any leftover instance, starts `server.exe` with its output
+redirected into `server.log`, and streams that file into the window - the only way
+to see server logs while Smart App Control forces the GUI-subsystem build.
+
+Do **not** launch `server.exe` directly: with no console and no redirection it
+starts silently, and a second copy fails with `bind: Only one usage of each
+socket address` while keeping on running invisibly. That leftover process keeps
+port 8080 busy, which is what used to look like "the server side has an error"
+while the client still got its response from the earlier instance.
+
+Stop the server with `server\stop_server.bat` (it kills only processes launched
+from this folder, by executable path).
 
 ### Terminal 2: Client
 ```powershell
@@ -230,14 +285,30 @@ valid := subtle.ConstantTimeCompare([]byte(signature), []byte(expectedSig)) == 1
 ## Development
 
 ### Build
-```powershell
-# Server
-cd server
-go build -ldflags="-s -w" -o server.exe .
 
-# Client
+**Read the Machine Constraints section first.** On this machine a rebuilt
+`server.exe` is blocked by Smart App Control and will not run. Only build after
+that policy has been disabled.
+
+```powershell
+# Server - the -H windowsgui flag is REQUIRED. A console-subsystem build is
+# refused by the policy ("An Application Control policy has blocked this file"),
+# and a GUI-subsystem build gets no console, which is why run_server.bat
+# redirects its output to server.log (console.go's AttachConsole call is the
+# clean fix for that, but it cannot be compiled in while the policy is on).
+cd server
+go build -ldflags="-s -w -H windowsgui" -o server.exe .
+
+# Client - also blocked by the policy; client.ps1 exists so the normal workflow
+# never has to execute this binary.
 cd client
 go build -ldflags="-s -w" -o client.exe .
+```
+
+Before replacing the known-good server, verify a new build actually starts:
+
+```powershell
+.\server.exe      # "An Application Control policy has blocked this file" -> restore server.exe~
 ```
 
 ### Test

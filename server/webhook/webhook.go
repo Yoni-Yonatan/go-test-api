@@ -6,8 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"log"
+	"log/slog"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
@@ -15,17 +16,27 @@ import (
 	"server/store"
 )
 
-const (
-	WebhookSecret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-)
+// WebhookSecret signs outgoing webhooks. Set WEBHOOK_SECRET to override;
+// falls back to the shared development secret when unset.
+var WebhookSecret = func() string {
+	if s := os.Getenv("WEBHOOK_SECRET"); s != "" {
+		return s
+	}
+	return "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+}()
 
 type Dispatcher struct {
 	client *http.Client
+	logger *slog.Logger
 }
 
-func NewDispatcher() *Dispatcher {
+func NewDispatcher(logger *slog.Logger) *Dispatcher {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Dispatcher{
 		client: &http.Client{Timeout: 5 * time.Second},
+		logger: logger,
 	}
 }
 
@@ -42,24 +53,46 @@ func (d *Dispatcher) Send(payment *models.Payment, status string) {
 	payload.Data.Currency = payment.Currency
 	payload.Data.Status = status
 
-	body, _ := json.Marshal(payload)
+	body, err := json.Marshal(payload)
+	if err != nil {
+		d.logger.Error("webhook payload could not be encoded", "event_id", eventID, "error", err)
+		return
+	}
 	ts := strconv.FormatInt(time.Now().Unix(), 10)
 	sig := Sign([]byte(WebhookSecret), ts, body)
 
-	req, _ := http.NewRequest(http.MethodPost, payment.CallbackURL, bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, payment.CallbackURL, bytes.NewReader(body))
+	if err != nil {
+		d.logger.Error("webhook request could not be built",
+			"event_id", eventID, "url", payment.CallbackURL, "error", err)
+		return
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "payment-service-webhook/1.0")
 	req.Header.Set("X-Chapa-Event-ID", eventID)
 	req.Header.Set("X-Chapa-Timestamp", ts)
 	req.Header.Set("X-Chapa-Signature", sig)
 
+	// Delivery is logged through the same slog logger as the rest of the
+	// server. It used to go to the standard log package, i.e. straight to
+	// stderr, so a failed delivery was invisible in exactly the situation where
+	// it mattered most.
 	resp, err := d.client.Do(req)
 	if err != nil {
-		log.Printf("webhook delivery failed: %v", err)
+		d.logger.Error("webhook delivery failed",
+			"event_id", eventID, "event", payload.Event, "url", payment.CallbackURL, "error", err)
 		return
 	}
 	defer resp.Body.Close()
-	log.Printf("webhook delivered: event=%s status=%d", eventID, resp.StatusCode)
+
+	if resp.StatusCode < 200 || resp.StatusCode > 299 {
+		d.logger.Warn("webhook rejected by client",
+			"event_id", eventID, "event", payload.Event, "url", payment.CallbackURL, "status", resp.StatusCode)
+		return
+	}
+
+	d.logger.Info("webhook delivered",
+		"event_id", eventID, "event", payload.Event, "url", payment.CallbackURL, "status", resp.StatusCode)
 }
 
 func Sign(secret []byte, timestamp string, payload []byte) string {
